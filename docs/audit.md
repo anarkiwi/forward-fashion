@@ -134,3 +134,9 @@ capture and replay. Run `python -m benchmarks.scaling 128 1024 4096` from
 the checkout for chain, fork and independent graph throughput in JSON lines.
 Reachability uses integer bitsets with worst-case quadratic storage in bits.
 Serialization scoring uses a shared topological sweep over crossing edges.
+
+For CUPTI profiles identified by graph, executable and correlation IDs,
+a recorded finish later than a dependent start produces a `timing-overlap`
+diagnostic. Raw intervals and duration-based path estimates remain available.
+The entire trace is excluded from gap analysis. Gap policies return exit 2.
+Reversed start order or contradictory unprofiled timings invalidate the audit.

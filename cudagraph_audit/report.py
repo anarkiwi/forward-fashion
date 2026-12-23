@@ -9,6 +9,7 @@ import networkx as nx
 from .policy import key
 
 _ACTIONS = {
+    "timing-overlap": "CUPTI intervals overlap a dependency. Gap analysis is unavailable.",
     "dead-operation": "Verify escaping outputs before removing this operation.",
     "unread-write": "Check whether the indicated byte ranges can be skipped.",
     "repeat": "Reuse the earlier result only if available and its lifetime permits.",
