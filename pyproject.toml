@@ -8,7 +8,7 @@ description = "Audit CUDA Graph memory effects and scheduling"
 readme = "README.md"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["networkx>=3.2", "jsonschema>=4.20", "tqdm>=4.66"]
+dependencies = ["networkx>=3.2", "jsonschema-rs>=0.67", "tqdm>=4.66"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-cov>=5", "pytest-xdist>=3.6"]
@@ -29,7 +29,7 @@ disable = ["missing-function-docstring", "redefined-outer-name"]
 
 [tool.pysayme]
 roots = ["cudagraph_audit", "benchmarks"]
-extra-dists = ["networkx", "jsonschema", "tqdm"]
+extra-dists = ["networkx", "jsonschema-rs", "tqdm"]
 behaviour = true
 
 [tool.setuptools.data-files]

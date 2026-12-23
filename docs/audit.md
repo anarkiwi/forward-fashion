@@ -140,3 +140,17 @@ a recorded finish later than a dependent start produces a `timing-overlap`
 diagnostic. Raw intervals and duration-based path estimates remain available.
 The entire trace is excluded from gap analysis. Gap policies return exit 2.
 Reversed start order or contradictory unprofiled timings invalidate the audit.
+
+### Comparing analyzer performance
+
+Run the same command in each checkout on an idle host.
+
+```sh
+mkdir -p build
+python -m benchmarks.scaling 128 1024 --mode both --runs 5 > build/scaling.jsonl
+```
+
+Each case warms up once and checks every timed result against the warmup.
+Compare median elapsed seconds for the same shape, mode and size. The timer
+covers validation and analysis of in-memory captures. File I/O, CLI startup,
+GPU collection and rendering are outside the measurement.

@@ -14,9 +14,27 @@ class Replay {
   };
 
   inline static std::mutex lock_;
-  inline static std::vector<Sample> samples_;
-  inline static std::unordered_map<uint64_t, uint64_t> originals_;
-  inline static bool failed_ = false;
+  struct Trace;
+  inline static Trace *active_ = nullptr;
+  struct Trace {
+    std::vector<Sample> samples;
+    std::unordered_map<uint64_t, uint64_t> originals;
+    bool failed = false;
+    Trace() {
+      std::lock_guard<std::mutex> guard(lock_);
+      if (active_)
+        throw std::logic_error("concurrent CUPTI exports");
+      active_ = this;
+    }
+    Trace(const Trace &) = delete;
+    Trace &operator=(const Trace &) = delete;
+    void detach() {
+      std::lock_guard<std::mutex> guard(lock_);
+      if (active_ == this)
+        active_ = nullptr;
+    }
+    ~Trace() { detach(); }
+  };
   CUpti_SubscriberHandle subscriber_ = nullptr;
   static constexpr CUpti_ActivityKind kinds_[] = {
       CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL, CUPTI_ACTIVITY_KIND_MEMCPY,
@@ -36,14 +54,17 @@ class Replay {
     const auto *data = static_cast<const CUpti_GraphData *>(
         static_cast<const CUpti_ResourceData *>(raw)->resourceDescriptor);
     std::lock_guard<std::mutex> guard(lock_);
+    if (!active_)
+      return;
     try {
       uint64_t original, clone;
       check(cuptiGetGraphNodeId(data->originalNode, &original));
       check(cuptiGetGraphNodeId(data->node, &clone));
-      originals_[clone] =
-          originals_.count(original) ? originals_.at(original) : original;
+      auto &originals = active_->originals;
+      const auto it = originals.find(original);
+      originals[clone] = it == originals.end() ? original : it->second;
     } catch (...) {
-      failed_ = true;
+      active_->failed = true;
     }
   }
 
@@ -57,13 +78,17 @@ class Replay {
   template <class Record> static void add(CUpti_Activity *activity) {
     const auto &r = *reinterpret_cast<Record *>(activity);
     if (r.graphId)
-      samples_.push_back(
+      active_->samples.push_back(
           {r.graphId, r.correlationId, r.graphNodeId, r.start, r.end});
   }
 
   static void CUPTIAPI completed(CUcontext ctx, uint32_t stream,
                                  uint8_t *buffer, size_t, size_t valid) {
     std::lock_guard<std::mutex> guard(lock_);
+    if (!active_) {
+      std::free(buffer);
+      return;
+    }
     try {
       CUpti_Activity *record = nullptr;
       CUptiResult status;
@@ -85,30 +110,31 @@ class Replay {
       }
       size_t dropped;
       check(cuptiActivityGetNumDroppedRecords(ctx, stream, &dropped));
-      failed_ |= dropped || status != CUPTI_ERROR_MAX_LIMIT_REACHED;
+      active_->failed |= dropped || status != CUPTI_ERROR_MAX_LIMIT_REACHED;
     } catch (...) {
-      failed_ = true;
+      active_->failed = true;
     }
     std::free(buffer);
   }
 
-  static void attach(Capture &capture, cudaGraphExec_t exec) {
+  static void attach(Capture &capture, cudaGraphExec_t exec,
+                     const Trace &trace) {
     uint32_t graph, executable;
     check(cuptiGetGraphId(capture.graph_, &graph));
     check(cuptiGetGraphExecId(exec, &executable));
-    std::lock_guard<std::mutex> guard(lock_);
-    if (failed_)
+    if (trace.failed)
       throw std::runtime_error("incomplete CUPTI trace");
     std::unordered_map<uint64_t, Sample> by_node;
     uint32_t launch = 0;
-    for (auto sample : samples_) {
+    for (auto sample : trace.samples) {
       if (sample.graph != executable)
         continue;
       if (!by_node.empty() && launch != sample.launch)
         throw std::runtime_error("multiple launches");
       launch = sample.launch;
-      if (originals_.count(sample.node))
-        sample.node = originals_.at(sample.node);
+      const auto it = trace.originals.find(sample.node);
+      if (it != trace.originals.end())
+        sample.node = it->second;
       if (!sample.start || sample.end < sample.start ||
           !by_node.emplace(sample.node, sample).second)
         throw std::runtime_error("ambiguous node timing");
@@ -135,6 +161,8 @@ class Replay {
 public:
   Replay() = default;
   void begin() {
+    if (subscriber_)
+      throw std::logic_error("CUPTI session already started");
     check(cuptiSubscribe(&subscriber_, cloned, nullptr));
     check(cuptiEnableCallback(1, subscriber_, CUPTI_CB_DOMAIN_RESOURCE,
                               CUPTI_CBID_RESOURCE_GRAPHNODE_CLONED));
@@ -161,13 +189,15 @@ public:
     capture.prepare(graph);
     if (capture.group_.size() != capture.data_["nodes"].size())
       throw std::invalid_argument("profile requires one node per site");
+    Trace trace;
     cudaGraphExec_t exec;
     Capture::check(cudaGraphInstantiate(&exec, graph, 0));
     try {
       Capture::check(cudaGraphLaunch(exec, stream));
       Capture::check(cudaStreamSynchronize(stream));
       check(cuptiActivityFlushAll(0));
-      attach(capture, exec);
+      trace.detach();
+      attach(capture, exec, trace);
     } catch (...) {
       cudaGraphExecDestroy(exec);
       throw;

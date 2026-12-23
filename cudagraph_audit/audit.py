@@ -1,8 +1,7 @@
 """Dispatch by explicit capture contract."""
 
-import networkx as nx
-from .analysis import analyze_graph, _timing, _waits, _reduction
-from .model import load
+from .analysis import analyze_graph, _timing, _waits, _reduction, transitive_edges
+from .model import load, topological_order
 
 
 def _structural(data):
@@ -16,18 +15,13 @@ def _structural(data):
             raise ValueError("structural mode excludes memory effects")
         nodes.append({"op": node.get("id"), "pure": False, **node})
     graph, _ = load({"buffers": {}, "outputs": [], **data, "nodes": nodes})
-    order = list(nx.lexicographical_topological_sort(graph))
-    reduced = _reduction(graph, order, index=True)
-    advice = [
-        {
-            "rule": "transitive-edge",
-            "sites": [a, b],
-            "path": nx.shortest_path(reduced, a, b),
-        }
-        for a, b in sorted(set(graph.edges) - set(reduced.edges))
-    ]
-    for site, info in graph.nodes.data("info"):
-        if info.get("kind") == "wait":
+    order = topological_order(graph)
+    waits = [x for x in order if graph.nodes[x]["info"].get("kind") == "wait"]
+    advice = []
+    if any(degree > 1 for _, degree in graph.in_degree):
+        reduced = _reduction(graph, order, index=bool(waits))
+        advice.extend(transitive_edges(graph, reduced))
+        for site in waits:
             _waits(graph, site, advice)
     result = {
         "variant": data["variant"],

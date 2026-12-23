@@ -5,7 +5,7 @@ from collections import defaultdict
 from itertools import pairwise
 
 import networkx as nx
-from jsonschema import Draft202012Validator
+from jsonschema_rs import Draft202012Validator, ValidationError
 
 _NAME = {"type": "string", "minLength": 1}
 _NAT = {"type": "integer", "minimum": 0}
@@ -95,9 +95,13 @@ def _split(points, ranges):
 
 def load(data):
     """Construct an ordered graph with disjoint read/write atoms."""
-    error = next(_SCHEMA.iter_errors(data), None)
-    if error:
-        raise ValueError(f"{error.json_path}: {error.message}")
+    try:
+        _SCHEMA.validate(data)
+    except ValidationError as error:
+        path = "".join(
+            f"[{k}]" if isinstance(k, int) else f".{k}" for k in error.instance_path
+        )
+        raise ValueError(f"${path}: {error.message}") from error
     points = _partition(data)
     graph = nx.DiGraph(
         cupti={"graph_id", "exec_id", "correlation_id"}.issubset(
@@ -108,6 +112,9 @@ def load(data):
         site = node["id"]
         if site in graph:
             raise ValueError(f"duplicate site {site}")
+        if data.get("mode") == "structural":
+            graph.add_node(site, info=node)
+            continue
         effects = {
             key: set(_split(points, node.get(key, [])))
             for key in ("reads", "writes", "may_write")
@@ -122,6 +129,11 @@ def load(data):
             if dep not in graph:
                 raise ValueError(f"unknown dependency {dep}")
             graph.add_edge(dep, site)
-    if not nx.is_directed_acyclic_graph(graph):
-        raise ValueError("cyclic graph")
     return graph, set(_split(points, data["outputs"]))
+
+
+def topological_order(graph):
+    try:
+        return list(nx.lexicographical_topological_sort(graph))
+    except nx.NetworkXUnfeasible as error:
+        raise ValueError("cyclic graph") from error
