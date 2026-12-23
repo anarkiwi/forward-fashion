@@ -6,8 +6,6 @@ on Linux. Only capture requires a CUDA build and a GPU.
 
 ## Run
 
-Use `forward-fashion` for the CLI. `cudagraph-audit` is a compatibility alias.
-
 From this directory in a virtual environment:
 
 ```sh
