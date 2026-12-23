@@ -40,8 +40,47 @@ and the unused scratch copy.
    to overwrite a file. Export one graph per invocation. Recapture after
    updates to graph parameters or topology.
 
-Marking enumerates the graph at each boundary. Enable it during diagnostics
-only. It adds no CUDA graph nodes or replay-time hooks.
+For a single new node at the stream frontier, marking checks the node
+count and claims the frontier directly. Other changes require enumeration.
+Use marks during diagnostics only. They add no replay hooks or graph nodes.
 
-Installing the Python package also installs the header under
-`include/forward-fashion/capture.hpp` in the installation prefix.
+Use `audit.copy(stream, site, source, destination)` for an equal-size
+contiguous memcpy and `audit.fill(stream, site, destination, byte)` for
+a contiguous byte memset. Both trust the ranges. The final optional argument
+of `mark` accepts `{{"file", __FILE__}, {"line", __LINE__}}`.
+
+## Structural export
+
+Call `audit.structural(graph)` on a fresh capture after graph construction,
+then `audit.save(graph)`. Each physical node gets a graph-local ID. Check ID
+stability before comparing builds. CUDA empty nodes are ordering-only waits.
+External event waits remain opaque. Only ordinary completion edges are
+supported.
+
+## CUPTI profiling
+
+Build the optional adapter with CUDA 13.2 and matching CUPTI headers and
+library. Use fresh output paths. The vector test compares replay results
+before and after deleting the scratch copy. Set `CGA_STRUCTURAL_OUT` to
+also exercise topology export.
+
+```sh
+nvcc -std=c++17 -arch=native -DCGA_PROFILE collector/vector.cu -lcupti -o build/profile
+CGA_STRUCTURAL_OUT=build/topology.json CUDAGRAPH_AUDIT_OUT=build/profile.json build/profile
+cudagraph-audit advise build/profile.json
+```
+
+Include `timing.hpp`, create a single `cga::Replay replay` and call
+`replay.begin()` before CUDA initialization. Use a dedicated process with
+exclusive CUPTI access. Replace `audit.save(graph)` with
+`replay.save(audit, graph, stream)`. This instantiates, launches and
+synchronizes the graph, including all its side effects. Each export
+requires a fresh capture and runs a separate replay.
+
+Profiles require one kernel, copy or memset activity per site. The adapter
+maps cloned nodes to their originals, checks the executable graph ID and
+launch correlation ID, and rejects missing or ambiguous timing. The
+`profile` object records `graph_id`, `exec_id` and `correlation_id`.
+Profiling can perturb execution. Confirm performance independently.
+
+The Python package installs both headers under `include/forward-fashion/`.

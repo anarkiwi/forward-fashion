@@ -24,6 +24,12 @@ _NODE = {
     "required": ["id", "deps", "op", "pure"],
     "properties": {
         "id": _NAME,
+        "source": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["file", "line"],
+            "properties": {"file": _NAME, "line": {"type": "integer", "minimum": 1}},
+        },
         "op": _NAME,
         "pure": {"type": "boolean"},
         "kind": {"enum": ["group", "kernel", "copy", "set", "wait"]},
@@ -47,6 +53,8 @@ _SCHEMA = Draft202012Validator(
         "properties": {
             "schema": {"const": 1},
             "variant": _NAME,
+            "profile": {"type": "object"},
+            "mode": {"enum": ["semantic", "structural"]},
             "buffers": {
                 "type": "object",
                 "propertyNames": _NAME,
