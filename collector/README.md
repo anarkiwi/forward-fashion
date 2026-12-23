@@ -1,4 +1,4 @@
-# CUDA capture adapter
+# Forward Fashion CUDA capture adapter
 
 Use C++17, CUDA Toolkit 13 and nlohmann/json 3.11 or newer. The header
 links against the CUDA runtime. From the tool directory, run the GPU test
@@ -67,7 +67,7 @@ also exercise topology export.
 ```sh
 nvcc -std=c++17 -arch=native -DCGA_PROFILE collector/vector.cu -lcupti -o build/profile
 CGA_STRUCTURAL_OUT=build/topology.json CUDAGRAPH_AUDIT_OUT=build/profile.json build/profile
-cudagraph-audit advise build/profile.json
+forward-fashion advise build/profile.json
 ```
 
 Include `timing.hpp`, create a single `cga::Replay replay` and call

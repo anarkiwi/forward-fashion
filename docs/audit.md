@@ -1,4 +1,4 @@
-# Capture format
+# Forward Fashion capture format
 
 A minimal single-operation graph:
 
