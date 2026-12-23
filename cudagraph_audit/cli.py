@@ -6,74 +6,17 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tomllib
 
-from .analysis import analyze
+
+from .audit import analyze, reduce_capture
+from . import policy, report
 
 
 def _read(path):
     if path.is_dir():
         path = path / "graph.json"
-    return analyze(
-        json.loads(path.read_text(encoding="utf8")), progress=sys.stderr.isatty()
-    )
-
-
-def _key(variant, item):
-    return json.dumps(
-        [variant, item["rule"], *item["sites"], item.get("ranges", [])],
-        separators=(",", ":"),
-    )
-
-
-def _check(result, path):
-    policy = tomllib.loads(path.read_text(encoding="utf8")) if path else {}
-    if set(policy) - {"allow", "require_complete"} or not isinstance(
-        policy.get("require_complete", False), bool
-    ):
-        raise ValueError("invalid policy")
-    allow = policy.get("allow", {})
-    if not isinstance(allow, dict) or not all(
-        isinstance(v, str) and v.strip() for v in allow.values()
-    ):
-        raise ValueError("each exception needs a reason")
-    seen = set()
-    for item in result["violations"]:
-        key = _key(result["variant"], item)
-        item["key"] = key
-        if key in allow:
-            item["reason"] = allow[key]
-        seen.add(key)
-    result["stale"] = sorted(set(allow) - seen)
-    if result["opaque"] and (
-        policy.get("require_complete") or len(result["opaque"]) == result["operations"]
-    ):
-        return 2
-    return int(bool(seen - set(allow)))
-
-
-def _diff(base, current):
-    if base["variant"] != current["variant"]:
-        raise ValueError("incompatible variants")
-
-    def findings(result):
-        return {
-            _key(result["variant"], item)
-            for item in result["violations"] + result["advice"]
-        }
-
-    old, new = findings(base), findings(current)
-    return {
-        "added": sorted(new - old),
-        "removed": sorted(old - new),
-        "delta": {
-            k: current[k] - base[k]
-            for k in ("operations", "nodes", "span_ns", "required_span_ns")
-            if k in base and k in current
-        },
-        "opaque_before": base["opaque"],
-        "opaque_after": current["opaque"],
-    }
+    data = json.loads(path.read_text(encoding="utf8"))
+    return data, analyze(data, progress=sys.stderr.isatty())
 
 
 def _collect(args):
@@ -99,15 +42,37 @@ def _parser():
     collect = sub.add_parser("collect")
     collect.add_argument("--out", type=Path, required=True)
     collect.add_argument("command", nargs=argparse.REMAINDER)
+    reduce = sub.add_parser("reduce")
+    reduce.add_argument("run", type=Path)
     for action in ("check", "advise", "diff"):
         cmd = sub.add_parser(action)
+        formats = ["text", "json"]
         if action == "diff":
             cmd.add_argument("base", type=Path)
+        else:
+            formats.extend(["sarif", "html"])
+            cmd.add_argument("--baseline", type=Path)
         if action == "check":
             cmd.add_argument("--policy", type=Path)
         cmd.add_argument("run", type=Path)
-        cmd.add_argument("--format", choices=["text", "json"], default="text")
+        cmd.add_argument("--format", choices=formats, default="text")
     return parser
+
+
+def _print(data, result, fmt, baseline):
+    if fmt == "html":
+        print(report.html(data, result, baseline))
+    elif fmt == "sarif":
+        print(json.dumps(report.sarif(result)))
+    elif fmt == "json":
+        print(json.dumps(result, sort_keys=True))
+    else:
+        for name, value in result.items():
+            if name in ("violations", "advice"):
+                for item in value:
+                    print(name, report.describe(item, result["sources"]))
+            elif name not in ("required_edges", "sources"):
+                print(name, value)
 
 
 def main(argv=None):
@@ -116,30 +81,21 @@ def main(argv=None):
         if args.action == "collect":
             _collect(args)
             return 0
-        result = _read(args.run)
+        data, result = _read(args.run)
+        if args.action == "reduce":
+            print(json.dumps(reduce_capture(data, result)))
+            return 0
+        if args.action == "diff":
+            _print(data, policy.diff(_read(args.base)[1], result), args.format, None)
+            return 0
+        baseline = _read(args.baseline) if args.baseline else None
+        base = baseline[1] if baseline else None
         code = 0
         if args.action == "check":
-            code = _check(result, args.policy)
-        if args.action == "diff":
-            result = _diff(_read(args.base), result)
-        if args.format == "json":
-            print(json.dumps(result, sort_keys=True))
-        else:
-            for key, value in result.items():
-                if key in ("violations", "advice"):
-                    for item in value:
-                        print(
-                            key,
-                            item["rule"],
-                            " -> ".join(item["sites"]),
-                            {
-                                k: v
-                                for k, v in item.items()
-                                if k not in ("rule", "sites")
-                            },
-                        )
-                elif key != "required_edges":
-                    print(key, value)
+            code = policy.check(result, args.policy, base)
+        elif base:
+            result["comparison"] = policy.diff(base, result)
+        _print(data, result, args.format, baseline)
         return code
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"audit failed: {exc}", file=sys.stderr)

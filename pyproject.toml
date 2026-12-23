@@ -28,15 +28,18 @@ pythonpath = ["."]
 disable = ["missing-function-docstring", "redefined-outer-name"]
 
 [tool.pysayme]
-roots = ["cudagraph_audit"]
+roots = ["cudagraph_audit", "benchmarks"]
 extra-dists = ["networkx", "jsonschema", "tqdm"]
 behaviour = true
 
 [tool.setuptools.data-files]
-"include/forward-fashion" = ["collector/capture.hpp"]
+"include/forward-fashion" = ["collector/capture.hpp", "collector/timing.hpp"]
 
 [tool.black]
 target-version = ["py311"]
 
 [tool.pysayme.exclude]
 "tests/*" = "Synthetic fixtures intentionally repeat operations and graph shapes."
+
+[tool.setuptools.package-data]
+cudagraph_audit = ["report.html"]

@@ -30,6 +30,7 @@ inline void to_json(Json &j, const Range &r) {
 
 // One append-only capture, with exclusive access to its graph on this thread.
 class Capture {
+  friend class Replay;
   using Node = cudaGraphNode_t;
   using Ranges = std::vector<Range>;
 
@@ -56,26 +57,89 @@ public:
   // Account for every new node in the capture, across participating streams.
   void mark(cudaStream_t stream, const std::string &site, const std::string &op,
             const Ranges &reads, const Ranges &writes,
-            const Json &params = nullptr, const Ranges &may_write = {}) {
+            const Json &params = nullptr, const Ranges &may_write = {},
+            const Json &source = nullptr) {
     if (enabled())
-      append(active(stream), {{"id", site},
-                              {"op", op},
-                              {"pure", true},
-                              {"params", params},
-                              {"reads", reads},
-                              {"writes", writes},
-                              {"may_write", may_write}});
+      append(stream,
+             {{"id", site},
+              {"op", op},
+              {"pure", true},
+              {"params", params},
+              {"reads", reads},
+              {"writes", writes},
+              {"may_write", may_write}},
+             source);
   }
   void opaque(cudaStream_t stream, const std::string &site) {
     if (enabled())
-      append(active(stream), unknown(site));
+      append(stream, unknown(site));
+  }
+
+  void copy(cudaStream_t stream, const std::string &site, const Range &src,
+            const Range &dst) {
+    if (src.end <= src.start || dst.end <= dst.start ||
+        src.end - src.start != dst.end - dst.start)
+      throw std::invalid_argument("invalid copy ranges");
+    mark(stream, site, "memcpy", {src}, {dst});
+  }
+
+  void fill(cudaStream_t stream, const std::string &site, const Range &dst,
+            unsigned char value) {
+    mark(stream, site, "memset", {}, {dst}, value);
+  }
+
+  void structural(cudaGraph_t graph) {
+    if (!enabled())
+      return;
+    if (graph_ || !graph)
+      throw std::logic_error("need a fresh structural capture");
+    graph_ = graph;
+    data_["mode"] = "structural";
+    for (const auto node : enumerate(graph)) {
+      unsigned id;
+      check(cudaGraphNodeGetLocalId(node, &id));
+      auto &groups = data_["nodes"];
+      group_.emplace(node, groups.size());
+      groups.push_back({{"id", "node-" + std::to_string(id)},
+                        {"kind", kind(node, false)},
+                        {"deps", Json::array()}});
+      if (groups.back()["kind"] == "wait")
+        groups.back().update({{"pure", true},
+                              {"reads", Json::array()},
+                              {"writes", Json::array()},
+                              {"params", nullptr}});
+    }
   }
 
   void save(cudaGraph_t graph) {
     if (!enabled())
       return;
-    append(graph, unknown("unmarked"));
+    prepare(graph);
+    write();
+  }
+
+private:
+  std::string path_;
+  cudaGraph_t graph_ = nullptr;
+  std::unordered_map<Node, std::size_t> group_;
+  Json data_;
+
+  void prepare(cudaGraph_t graph) {
+    if (!graph || (graph_ && graph_ != graph))
+      throw std::logic_error("mixed captures");
+    graph_ = graph;
+    auto nodes = enumerate(graph);
+    if (!data_.contains("mode"))
+      claim(nodes, unknown("unmarked"));
+    if (nodes.size() != group_.size())
+      throw std::logic_error("capture changed");
+    for (auto node : nodes)
+      if (!group_.count(node))
+        throw std::logic_error("unknown node");
     dependencies();
+  }
+
+  void write() const {
     const std::string text = data_.dump() + "\n";
     auto *f = std::fopen(path_.c_str(), "wx");
     if (!f)
@@ -84,12 +148,6 @@ public:
     if (std::fclose(f) || written != text.size())
       throw std::runtime_error("incomplete graph export to " + path_);
   }
-
-private:
-  std::string path_;
-  cudaGraph_t graph_ = nullptr;
-  std::unordered_map<Node, std::size_t> group_;
-  Json data_;
 
   static Json unknown(const std::string &site) {
     return {{"id", site}, {"op", "opaque"}, {"pure", false}};
@@ -100,16 +158,15 @@ private:
       throw std::runtime_error(cudaGetErrorString(e));
   }
 
-  static cudaGraph_t active(cudaStream_t stream) {
-    cudaGraph_t graph = nullptr;
-    cudaStreamCaptureStatus status;
-    check(cudaStreamGetCaptureInfo(stream, &status, nullptr, &graph));
-    if (status != cudaStreamCaptureStatusActive)
-      throw std::logic_error("mark outside stream capture");
-    return graph;
+  static std::vector<Node> enumerate(cudaGraph_t graph) {
+    std::size_t n = 0;
+    check(cudaGraphGetNodes(graph, nullptr, &n));
+    std::vector<Node> nodes(n);
+    check(cudaGraphGetNodes(graph, nodes.data(), &n));
+    return nodes;
   }
 
-  static const char *kind(Node node) {
+  static const char *kind(Node node, bool strict = true) {
     cudaGraphNodeType type;
     check(cudaGraphNodeGetType(node, &type));
     switch (type) {
@@ -119,19 +176,39 @@ private:
       return "copy";
     case cudaGraphNodeTypeMemset:
       return "set";
+    case cudaGraphNodeTypeEmpty:
+      return "wait";
     default:
+      if (!strict)
+        return "group";
       throw std::invalid_argument("unsupported CUDA node in pure group");
     }
   }
 
-  void append(cudaGraph_t graph, Json record) {
-    if (graph_ && graph_ != graph)
+  void append(cudaStream_t stream, Json record, const Json &source = nullptr) {
+    cudaGraph_t graph = nullptr;
+    cudaStreamCaptureStatus status;
+    const Node *frontier = nullptr;
+    std::size_t count = 0;
+    check(cudaStreamGetCaptureInfo(stream, &status, nullptr, &graph, &frontier,
+                                   nullptr, &count));
+    if (status != cudaStreamCaptureStatusActive)
+      throw std::logic_error("mark outside stream capture");
+    if ((graph_ && graph_ != graph) || data_.contains("mode"))
       throw std::logic_error("mixed captures");
     graph_ = graph;
-    std::size_t n = 0;
-    check(cudaGraphGetNodes(graph, nullptr, &n));
-    std::vector<Node> nodes(n);
-    check(cudaGraphGetNodes(graph, nodes.data(), &n));
+    if (!source.is_null())
+      record["source"] = source;
+    const auto last = count == 1 ? frontier[0] : nullptr;
+    std::size_t total = 0;
+    check(cudaGraphGetNodes(graph, nullptr, &total));
+    if (total == group_.size() + 1 && last && !group_.count(last))
+      claim({last}, std::move(record));
+    else if (total != group_.size())
+      claim(enumerate(graph), std::move(record));
+  }
+
+  void claim(const std::vector<Node> &nodes, Json record) {
     auto &groups = data_["nodes"];
     const auto before = group_.size();
     const char *type = "group";
@@ -139,8 +216,7 @@ private:
       if (group_.emplace(node, groups.size()).second &&
           record["pure"].get<bool>())
         type = kind(node);
-    if (group_.size() != n)
-      throw std::logic_error("capture removed nodes");
+    const auto n = group_.size();
     if (n == before)
       return;
     record["count"] = n - before;
@@ -179,7 +255,7 @@ private:
     }
     for (const auto &[edge, count] : links) {
       const auto [a, b] = edge;
-      if (a >= b || count != sinks[a] * roots[b])
+      if ((!data_.contains("mode") && a >= b) || count != sinks[a] * roots[b])
         throw std::logic_error(
             "partial group dependency, split the capture marks");
       groups[b]["deps"].push_back(groups[a]["id"]);

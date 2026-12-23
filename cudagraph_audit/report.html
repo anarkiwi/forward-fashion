@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><title>CUDA Graph Audit</title>
+<style>
+body{font:15px system-ui;margin:2rem;color:#182d40}main{display:flex;gap:2rem}section{flex:1;min-width:0}
+.canvas{overflow:auto;max-height:48vh;background:#f1f5f9}rect{fill:white;stroke:#97a5b8}
+.critical{stroke:#00766d;stroke-width:3}.dead{fill:#ffdcd5}path{stroke:#8496ad}
+.candidate{stroke:#af4c00;stroke-dasharray:5 3}g,summary{cursor:pointer}g:hover rect{fill:#cbeafe}
+p,details{padding:.6rem;border-bottom:1px solid #ddd;overflow-wrap:anywhere}pre{white-space:pre-wrap}
+input,button{padding:.6rem}
+</style>
+<h1>CUDA Graph Audit</h1>
+<p>Dependencies flow down. Teal outlines mark a critical path, pink marks dead work and dashed lines mark removal candidates.</p>
+<input type="search" aria-label="Filter reports" placeholder="Rule, buffer or site"><button>Reset</button>
+<script>
+addEventListener('DOMContentLoaded',()=>{
+ const input=document.querySelector('input')
+ function filter(site){
+   document.querySelectorAll('[data-sites]').forEach(el=>{
+     el.hidden=site?!JSON.parse(el.dataset.sites).includes(site):!el.textContent.toLowerCase().includes(input.value.toLowerCase())
+   })
+ }
+ document.querySelectorAll('g').forEach(g=>g.onclick=()=>{input.value=g.dataset.site;filter(input.value)})
+ input.oninput=()=>filter()
+ document.querySelector('button').onclick=()=>{input.value='';filter()}
+})
+</script><main>

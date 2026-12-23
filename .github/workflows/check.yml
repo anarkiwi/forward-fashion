@@ -14,9 +14,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install '.[test]' black==26.5.1 pylint==4.0.7 clang-format==22.1.8 pysayme==0.15.0
-      - run: black --check cudagraph_audit tests
-      - run: pylint cudagraph_audit tests
-      - run: clang-format --dry-run --Werror collector/capture.hpp collector/vector.cu
+      - run: black --check cudagraph_audit tests benchmarks
+      - run: pylint cudagraph_audit tests benchmarks/*.py
+      - run: clang-format --dry-run --Werror collector/*.hpp collector/*.cu
       - run: pysayme check --behaviour
       - run: pytest -n auto --dist=worksteal --cov=cudagraph_audit --cov-fail-under=86
       - run: forward-fashion --help

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // A captured fork and join, with repeated arithmetic and a dead write.
 #include "capture.hpp"
+#ifdef CGA_PROFILE
+#include "timing.hpp"
+#endif
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 
@@ -34,6 +38,10 @@ template <typename Error, typename F> void reject(F test, const char *what) {
 } // namespace
 
 int main() try {
+#ifdef CGA_PROFILE
+  cga::Replay replay;
+  replay.begin();
+#endif
   cga::Capture audit, partial, grouped, disabled(nullptr);
   require(audit.enabled(), "set CUDAGRAPH_AUDIT_OUT to a new file");
   audit.variant("vector");
@@ -61,7 +69,7 @@ int main() try {
                            "accepted mark outside capture");
   check(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal));
   check(cudaMemsetAsync(x, 1, bytes, s));
-  audit.mark(s, "fill", "memset", {}, {input}, 1);
+  audit.fill(s, "fill", input, 1);
   check(cudaEventRecord(fork, s));
   check(cudaStreamWaitEvent(side, fork));
   add<<<1, width, 0, s>>>(x, x, a);
@@ -73,11 +81,26 @@ int main() try {
   check(cudaEventRecord(join, side));
   check(cudaStreamWaitEvent(s, join));
   add<<<1, width, 0, s>>>(a, b, out);
-  audit.mark(s, "sum", "add", {left, right}, {sum}, width);
+  audit.mark(s, "sum", "add", {left, right}, {sum}, width, {},
+             {{"file", __FILE__}, {"line", __LINE__}});
   check(cudaMemcpyAsync(unused, x, bytes, cudaMemcpyDeviceToDevice, s));
-  audit.mark(s, "scratch", "copy", {input}, {{"unused", 0, bytes}}, bytes);
+  audit.copy(s, "scratch", input, {"unused", 0, bytes});
   check(cudaStreamEndCapture(s, &graph));
+#ifdef CGA_PROFILE
+  replay.save(audit, graph, s);
+#else
   audit.save(graph);
+#endif
+
+  cga::Capture topology(std::getenv("CGA_STRUCTURAL_OUT"));
+  if (topology.enabled()) {
+    topology.structural(graph);
+#ifdef CGA_PROFILE
+    replay.save(topology, graph, s);
+#else
+    topology.save(graph);
+#endif
+  }
 
   std::cout << "2/3 Checking captured edges and effects\n";
   reject<std::logic_error>([&] { partial.save(graph); },
@@ -104,6 +127,27 @@ int main() try {
   check(cudaMemcpy(result, out, bytes, cudaMemcpyDeviceToHost));
   for (int value : result)
     require(value == 0x04040404, "unexpected vector sum");
+  check(cudaGraphExecDestroy(exec));
+  std::size_t count = 0;
+  check(cudaGraphGetNodes(graph, nullptr, &count));
+  std::vector<cudaGraphNode_t> physical(count);
+  check(cudaGraphGetNodes(graph, physical.data(), &count));
+  for (const auto node : physical) {
+    cudaGraphNodeType type;
+    check(cudaGraphNodeGetType(node, &type));
+    if (type == cudaGraphNodeTypeMemcpy)
+      check(cudaGraphDestroyNode(node));
+  }
+  check(cudaGraphGetNodes(graph, nullptr, &count));
+  require(count == 4, "expected one removable copy");
+  check(cudaMemsetAsync(x, 0, 5 * bytes, s));
+  check(cudaGraphInstantiate(&exec, graph, 0));
+  check(cudaGraphLaunch(exec, s));
+  check(cudaStreamSynchronize(s));
+  int optimized[width];
+  check(cudaMemcpy(optimized, out, bytes, cudaMemcpyDeviceToHost));
+  require(std::equal(result, result + width, optimized),
+          "scratch removal changed output");
   check(cudaGraphExecDestroy(exec));
   check(cudaGraphDestroy(graph));
   check(cudaFree(x));
