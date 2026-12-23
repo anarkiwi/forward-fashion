@@ -99,7 +99,11 @@ def load(data):
     if error:
         raise ValueError(f"{error.json_path}: {error.message}")
     points = _partition(data)
-    graph = nx.DiGraph()
+    graph = nx.DiGraph(
+        cupti={"graph_id", "exec_id", "correlation_id"}.issubset(
+            data.get("profile", {})
+        )
+    )
     for node in data["nodes"]:
         site = node["id"]
         if site in graph:

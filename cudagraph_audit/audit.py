@@ -52,6 +52,9 @@ def analyze(data, progress=False):
         result = analyze_graph(graph, outputs, data["variant"], progress)
     result["mode"] = data.get("mode", "semantic")
     result["has_starts"] = "start_ns" in data["nodes"][0]
+    result["gaps_available"] = result["has_starts"] and not any(
+        i["rule"] == "timing-overlap" for i in result["advice"]
+    )
     result["sources"] = {n["id"]: n["source"] for n in data["nodes"] if "source" in n}
     if "profile" in data:
         result["profile"] = data["profile"]

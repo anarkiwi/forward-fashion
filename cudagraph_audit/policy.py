@@ -99,9 +99,9 @@ def _regressions(base, current, policy):
         if delta["delta"]["span_ns"] > policy["max_span_growth_ns"]:
             yield "span-growth"
     if "max_gap_growth_ns" in policy and not (
-        base["has_starts"] and current["has_starts"]
+        base["gaps_available"] and current["gaps_available"]
     ):
-        raise ValueError("gap comparison requires timestamps")
+        raise ValueError("gap comparison requires consistent timestamps")
     old = _index(base)
     reusable = {i["sites"][-1] for i in base["advice"] if i.get("available")}
     for item in current["advice"]:

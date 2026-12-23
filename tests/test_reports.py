@@ -133,3 +133,24 @@ def test_reuse_policy(tmp_path):
         path.write_text(f"max_{metric}_growth_ns=0", encoding="utf8")
         with pytest.raises(ValueError, match="requires"):
             check(analyze(data), path, base)
+
+
+def test_profile_overlap(tmp_path):
+    data = capture()
+    data["profile"] = {"graph_id": 1, "exec_id": 2, "correlation_id": 3}
+    data["nodes"][1].update(deps=["a"], start_ns=9)
+    data["nodes"].append(dict(data["nodes"][1], id="c", start_ns=100))
+    result = analyze(data)
+    assert result["span_ns"] == 20 and not result["gaps_available"]
+    assert [
+        item
+        for item in result["advice"]
+        if item["rule"].startswith(("timing", "activity"))
+    ] == [{"rule": "timing-overlap", "sites": ["a", "b"], "overlap_ns": 1}]
+    path = tmp_path / "policy.toml"
+    path.write_text("max_gap_growth_ns=0", encoding="utf8")
+    with pytest.raises(ValueError, match="consistent timestamps"):
+        check(result, path, analyze(capture()))
+    data["nodes"][0]["start_ns"] = 10
+    with pytest.raises(ValueError, match="contradicts"):
+        analyze(data)

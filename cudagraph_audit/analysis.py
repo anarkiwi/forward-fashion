@@ -360,9 +360,20 @@ def _score(graph, order, ends, result):
 def _gaps(graph, advice):
     info = nx.get_node_attributes(graph, "info")
     ends = {site: n["start_ns"] + n["duration_ns"] for site, n in info.items()}
+    conflicts = []
     for parent, child in graph.edges:
-        if ends[parent] > info[child]["start_ns"]:
-            raise ValueError(f"timing contradicts {parent} -> {child}")
+        start = info[child]["start_ns"]
+        if ends[parent] > start:
+            if not graph.graph["cupti"] or info[parent]["start_ns"] > start:
+                raise ValueError(f"timing contradicts {parent} -> {child}")
+            conflicts.append(
+                _finding(
+                    "timing-overlap", (parent, child), overlap_ns=ends[parent] - start
+                )
+            )
+    if conflicts:
+        advice.extend(conflicts)
+        return
     last = None
     for site in sorted(graph, key=lambda s: (info[s]["start_ns"], s)):
         start = info[site]["start_ns"]
