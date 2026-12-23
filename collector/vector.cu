@@ -41,6 +41,8 @@ int main() try {
 #ifdef CGA_PROFILE
   cga::Replay replay;
   replay.begin();
+  reject<std::logic_error>([&] { replay.begin(); },
+                           "accepted duplicate CUPTI session");
 #endif
   cga::Capture audit, partial, grouped, disabled(nullptr);
   require(audit.enabled(), "set CUDAGRAPH_AUDIT_OUT to a new file");
@@ -110,6 +112,21 @@ int main() try {
   std::ifstream file(std::getenv("CUDAGRAPH_AUDIT_OUT"));
   auto doc = cga::Json::parse(file);
   auto &nodes = doc.at("nodes");
+#ifdef CGA_PROFILE
+  if (topology.enabled()) {
+    std::ifstream second(std::getenv("CGA_STRUCTURAL_OUT"));
+    const auto physical = cga::Json::parse(second);
+    const auto &first = doc.at("profile"), &next = physical.at("profile");
+    require(first.at("graph_id") == next.at("graph_id") &&
+                first.at("exec_id") != next.at("exec_id") &&
+                first.at("correlation_id") != next.at("correlation_id"),
+            "replay attribution");
+    require(physical.at("nodes").size() == nodes.size(), "profile coverage");
+    for (const auto &node : physical.at("nodes"))
+      require(node.at("start_ns") > 0 && node.contains("duration_ns"),
+              "missing activity");
+  }
+#endif
   require(nodes.size() == 5 && nodes[0].at("kind") == "set" &&
               nodes[4].at("kind") == "copy",
           "node kinds");

@@ -154,3 +154,55 @@ def test_profile_overlap(tmp_path):
     data["nodes"][0]["start_ns"] = 10
     with pytest.raises(ValueError, match="contradicts"):
         analyze(data)
+
+
+def test_recheck_removes_baseline_suppression():
+    result = analyze(capture())
+    assert check(result, None, analyze(capture())) == 0
+    assert check(result, None, None) == 1
+    assert "reason" not in result["violations"][0]
+    with pytest.raises(ValueError, match="incompatible"):
+        check(result, None, analyze(dict(capture(), variant="different")))
+
+
+def test_structural_wait_and_order():
+    data = {
+        "schema": 1,
+        "variant": "fork",
+        "mode": "structural",
+        "nodes": [
+            {"id": "b", "deps": []},
+            {"id": "a", "deps": []},
+            {"id": "w", "kind": "wait", "deps": ["b", "a"]},
+            {"id": "x", "deps": ["w", "a", "b"]},
+        ],
+    }
+    advice = analyze(data)["advice"]
+    assert {
+        "rule": "redundant-wait",
+        "sites": ["w"],
+        "parents": ["a", "b"],
+        "children": ["x"],
+    } in advice
+    data["nodes"][2]["deps"].reverse()
+    assert analyze(data)["advice"] == advice
+    data["nodes"][1]["deps"] = ["x"]
+    with pytest.raises(ValueError, match="cyclic graph"):
+        analyze(data)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("writes", [["x", 0, -1]]),
+        ("pure", 1),
+        ("deps", ["a", "a"]),
+        ("source", {"file": "x", "line": 0}),
+    ],
+)
+def test_schema_reports_path(field, value):
+    data = capture()
+    data["nodes"][1][field] = value
+    with pytest.raises(ValueError) as error:
+        analyze(data)
+    assert str(error.value).startswith(f"$.nodes[1].{field}")

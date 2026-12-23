@@ -46,9 +46,13 @@ def _index(result):
     }
 
 
-def diff(base, current):
+def _compatible(base, current):
     if base["variant"] != current["variant"] or base["mode"] != current["mode"]:
         raise ValueError("incompatible variants or capture modes")
+
+
+def diff(base, current):
+    _compatible(base, current)
     old, new = _index(base), _index(current)
     metrics = ("operations", "nodes", "span_ns", "required_span_ns")
     return {
@@ -88,35 +92,42 @@ def _policy(path):
 
 
 def _regressions(base, current, policy):
-    delta = diff(base, current)
+    _compatible(base, current)
     if policy.get("fail_coverage_loss") and set(current["opaque"]) - set(
         base["opaque"]
     ):
         yield "coverage-loss"
     if "max_span_growth_ns" in policy:
-        if "span_ns" not in delta["delta"]:
+        if "span_ns" not in base or "span_ns" not in current:
             raise ValueError("span comparison requires durations")
-        if delta["delta"]["span_ns"] > policy["max_span_growth_ns"]:
+        if current["span_ns"] - base["span_ns"] > policy["max_span_growth_ns"]:
             yield "span-growth"
     if "max_gap_growth_ns" in policy and not (
         base["gaps_available"] and current["gaps_available"]
     ):
         raise ValueError("gap comparison requires consistent timestamps")
-    old = _index(base)
-    reusable = {i["sites"][-1] for i in base["advice"] if i.get("available")}
-    for item in current["advice"]:
-        identity = key(current["variant"], item)
-        previous = old.get(identity, {})
-        if item["rule"] == "activity-gap" and "max_gap_growth_ns" in policy:
-            if item["gap_ns"] - previous.get("gap_ns", 0) > policy["max_gap_growth_ns"]:
-                yield identity
-        if (
-            item["rule"] == "repeat"
-            and policy.get("fail_reuse_loss")
-            and item["sites"][-1] in reusable
-            and not item["available"]
-        ):
-            yield identity
+    if "max_gap_growth_ns" in policy:
+        gaps = {
+            tuple(i["sites"]): i["gap_ns"]
+            for i in base["advice"]
+            if i["rule"] == "activity-gap"
+        }
+        for item in current["advice"]:
+            if (
+                item["rule"] == "activity-gap"
+                and item["gap_ns"] - gaps.get(tuple(item["sites"]), 0)
+                > policy["max_gap_growth_ns"]
+            ):
+                yield key(current["variant"], item)
+    if policy.get("fail_reuse_loss"):
+        reusable = {i["sites"][-1] for i in base["advice"] if i.get("available")}
+        for item in current["advice"]:
+            if (
+                item["rule"] == "repeat"
+                and not item["available"]
+                and item["sites"][-1] in reusable
+            ):
+                yield key(current["variant"], item)
 
 
 def check(result, path, base):
@@ -129,6 +140,7 @@ def check(result, path, base):
     for item in result["violations"]:
         identity = key(result["variant"], item)
         item["key"] = identity
+        item.pop("reason", None)
         if identity in allow:
             item["reason"] = allow[identity]
         elif identity in existing:

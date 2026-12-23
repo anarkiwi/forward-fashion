@@ -7,6 +7,8 @@ import json
 import networkx as nx
 from tqdm import tqdm
 
+from .model import topological_order
+
 
 def _finding(rule, sites, **evidence):
     return {"rule": rule, "sites": list(sites), **evidence}
@@ -164,8 +166,8 @@ def _excluding(graph, order, ends):
 
 def _waits(graph, site, advice):
     """Test whether the consumers already wait for the same predecessors."""
-    parents = list(graph.predecessors(site))
-    children = list(graph.successors(site))
+    parents = sorted(graph.predecessors(site))
+    children = sorted(graph.successors(site))
     if not parents or not children:
         return
     wanted = sum(graph.nodes[p]["bit"] for p in parents)
@@ -190,15 +192,21 @@ def _waits(graph, site, advice):
     )
 
 
-def _schedule(graph, reduced, required, consumers, advice):
-    for parent, child in sorted(set(graph.edges) - set(reduced.edges)):
-        advice.append(
-            _finding(
-                "transitive-edge",
-                [parent, child],
-                path=nx.shortest_path(reduced, parent, child),
-            )
+def transitive_edges(graph, reduced):
+    if graph.number_of_edges() == reduced.number_of_edges():
+        return
+    for parent, child in sorted(
+        edge for edge in graph.edges if not reduced.has_edge(*edge)
+    ):
+        yield _finding(
+            "transitive-edge",
+            [parent, child],
+            path=nx.shortest_path(reduced, parent, child),
         )
+
+
+def _schedule(graph, reduced, required, consumers, advice):
+    advice.extend(transitive_edges(graph, reduced))
     for parent, child in sorted(reduced.edges):
         left, right = graph.nodes[parent], graph.nodes[child]
         if "wait" in (left["info"].get("kind"), right["info"].get("kind")):
@@ -269,9 +277,10 @@ def _check_order(graph, required):
 
 
 def analyze_graph(graph, outputs, variant, progress=False):
-    order = list(nx.lexicographical_topological_sort(graph))
+    order = topological_order(graph)
     reduced = _reduction(graph, order, index=True)
-    required = nx.create_empty_copy(graph)
+    required = nx.DiGraph()
+    required.add_nodes_from((x, {"info": graph.nodes[x]["info"]}) for x in order)
     advice = []
     violations = []
     consumers = defaultdict(set)
