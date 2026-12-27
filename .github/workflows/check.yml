@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - run: pip install '.[test]' black==26.5.1 pylint==4.0.7 clang-format==22.1.8 pysayme==0.15.0
+      - run: pip install '.[test]' black==26.5.1 pylint==4.0.7 clang-format==22.1.8 pysayme==0.16.0
       - run: black --check cudagraph_audit tests benchmarks
       - run: pylint cudagraph_audit tests benchmarks/*.py
       - run: clang-format --dry-run --Werror collector/*.hpp collector/*.cu
