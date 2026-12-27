@@ -29,8 +29,9 @@ disable = ["missing-function-docstring", "redefined-outer-name"]
 
 [tool.pysayme]
 roots = ["cudagraph_audit", "benchmarks"]
-extra-dists = ["networkx", "jsonschema-rs", "tqdm"]
 behaviour = true
+strict-roots = true
+strict-reasons = true
 
 [tool.setuptools.data-files]
 "include/forward-fashion" = ["collector/capture.hpp", "collector/timing.hpp"]
