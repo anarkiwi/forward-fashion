@@ -25,3 +25,12 @@ jobs:
       - run: pysayme check --behaviour
       - run: pytest -p no:pysayme -n auto --dist=worksteal --cov=cudagraph_audit --cov-fail-under=86
       - run: forward-fashion --help
+  ci:
+    if: always()
+    needs: [analyzer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
